@@ -201,7 +201,28 @@
 
     .app { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 16px; align-items: start; }
     .app > .card { margin-top: 0; min-width: 0; }
-    @media (max-width: 760px) { .app { grid-template-columns: minmax(0, 1fr); } }
+    #mobile-bar, #drawer-backdrop { display: none; }
+    /*
+     * Mobile: the notes card becomes a slide-in drawer opened from the bar above the editor
+     * (☰ Notes). Closed, it is visibility:hidden so its controls can't be tabbed to.
+     */
+    @media (max-width: 760px) {
+      .app { grid-template-columns: minmax(0, 1fr); }
+      #mobile-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+      #mobile-bar button { font-weight: 600; }
+      #mobile-bar .current { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+      #pane-list {
+        position: fixed; z-index: 20; top: 0; bottom: 0; left: 0; width: min(340px, 88vw);
+        margin: 0; border-radius: 0 var(--radius) var(--radius) 0; overflow-y: auto;
+        transform: translateX(-102%); visibility: hidden;
+        transition: transform .2s ease, visibility 0s linear .2s;
+      }
+      body.drawer-open #pane-list { transform: none; visibility: visible; transition: transform .2s ease; }
+      #drawer-backdrop { position: fixed; inset: 0; z-index: 19; background: rgba(0, 0, 0, .5); }
+      body.drawer-open #drawer-backdrop { display: block; }
+      #note-list { max-height: none; }
+      #nav { max-height: 40vh; }
+    }
 
     /* Folders and tags: a collapsible section inside the list card */
     #pane-list #btn-new-note { margin-bottom: 10px; }
@@ -293,6 +314,12 @@
 
   <!-- ===================== VIEW 2: NOTES (list with folders & tags | editor) ===================== -->
   <section id="view-editor" hidden>
+    <!-- Mobile only: opens the notes drawer -->
+    <div id="mobile-bar">
+      <button type="button" id="btn-drawer" aria-controls="pane-list" aria-expanded="false">☰ Notes</button>
+      <span class="current" id="mobile-current"></span>
+    </div>
+    <div id="drawer-backdrop"></div>
     <div class="app">
       <section class="card" id="pane-list" aria-label="Notes">
         <button type="button" class="primary" id="btn-new-note" style="width:100%">＋ New note</button>
@@ -1376,6 +1403,8 @@ function renderListActions() {
 function renderList() {
   const notes = visibleNotes();
   $('list-title').textContent = listTitle(notes.length);
+  const open = currentNote();
+  $('mobile-current').textContent = open ? (open.title.trim() || 'Untitled note') : '';
   $('list-empty').hidden = notes.length > 0;
   renderListActions();
   $('note-list').replaceChildren(...notes.map((note) => {
@@ -1388,7 +1417,7 @@ function renderList() {
       el('span', 's', plainText(note).slice(0, 120) || 'No content'),
       el('span', 'm', `${new Date(note.updated).toLocaleDateString()}${meta ? '  ·  ' + meta : ''}`),
     );
-    button.addEventListener('click', () => openNote(note.id));
+    button.addEventListener('click', () => { openNote(note.id); setDrawer(false); });
     const item = el('li');
     item.append(button);
     return item;
@@ -1488,8 +1517,19 @@ function addTags(raw) {
   refreshLists();
 }
 
-$('btn-new-note').addEventListener('click', newNote);
+$('btn-new-note').addEventListener('click', () => { newNote(); setDrawer(false); });
 $('btn-delete-note').addEventListener('click', deleteCurrentNote);
+
+/* ---- Mobile drawer (CSS only shows it on narrow screens) ---- */
+function setDrawer(open) {
+  document.body.classList.toggle('drawer-open', open);
+  $('btn-drawer').setAttribute('aria-expanded', String(open));
+}
+$('btn-drawer').addEventListener('click', () => setDrawer(!document.body.classList.contains('drawer-open')));
+$('drawer-backdrop').addEventListener('click', () => setDrawer(false));
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.body.classList.contains('drawer-open') && !$('search').value) setDrawer(false);
+});
 
 $('note-title').addEventListener('input', (e) => {
   const note = currentNote();

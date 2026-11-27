@@ -3,19 +3,24 @@
 <head>
   <meta charset="utf-8">
 <!--
-  CRYPText v2 — a single, self-replicating, self-contained encrypted notepad.
+  CRYPText v3 — a single, self-replicating, self-contained encrypted notes app.
 
   HOW IT WORKS
   ------------
   1. This file contains the whole app (HTML + CSS + JS). It has no external
      dependencies and, via the Content-Security-Policy below, cannot talk to
      the network.
-  2. The encrypted document lives in <script id="cryptext-payload"> as JSON.
-     • Payload is `null`  -> fresh app: opens straight into an empty editor.
+  2. ALL notes (title, rich text, folder, tags, timestamps) live in one JSON "vault"
+     that is encrypted as a single blob inside <script id="cryptext-payload">.
+     • Payload is `null`  -> fresh app: opens straight into an empty notebook.
      • Payload is present -> locked file: asks for the password first.
-  3. "Save changes" (after a confirmation) snapshots this page's own source (taken at start-up,
-     before the UI mutates anything), swaps in a new payload and downloads the
-     result. The output is the same app carrying the new encrypted content.
+  3. Search, folders and tag filters are computed in memory after unlocking.
+     There is no plaintext index anywhere in the file.
+  4. "Save" re-encrypts the whole vault with the password you enter (new or the same) and
+     writes a fresh copy of this app carrying it: either by overwriting a file you pick
+     (File System Access API, Chrome/Edge) or, as a fallback, by downloading a new file.
+     The copy is built from a snapshot of this page's own source taken at start-up,
+     before the UI mutates anything.
 
   CRYPTOGRAPHY
   ------------
@@ -31,8 +36,13 @@
 
   PAYLOAD FORMAT (JSON, all binary fields base64)
   ------------------------------------------------
-  { "v":1, "alg":"AES-256-GCM", "kdf":"scrypt",
+  { "v":2, "alg":"AES-256-GCM", "kdf":"scrypt",
     "N":131072, "r":8, "p":1, "salt":"…16 bytes", "iv":"…12 bytes", "ct":"…" }
+
+  v2 plaintext : JSON { "app":"CRYPText", "version":2, "folders":["…"],
+                        "notes":[{ "id","title","html","folder","tags":[…],"created","updated" }] }
+  v1 plaintext : one sanitised HTML document (files made by CRYPText v2, see cryptext-v2.html).
+                 Such files can be brought in with "Import" and become a single note.
 -->
 
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -76,7 +86,7 @@
       background: var(--bg); color: var(--text);
       font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     }
-    main { max-width: 860px; margin: 0 auto; }
+    main { max-width: 1280px; margin: 0 auto; }
     /* The logo artwork is white on transparent: shown as-is on the dark theme, inverted to black on the light theme. */
     header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 16px; }
     header h1 { margin: 0; line-height: 0; }
@@ -84,7 +94,6 @@
     @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) header h1 img { filter: none; } }
     :root[data-theme="dark"] header h1 img { filter: none; }
     header p  { margin: 0; color: var(--muted); font-size: .9rem; }
-    header #btn-theme { margin-left: auto; }
     [hidden] { display: none !important; }
 
     .card {
@@ -179,6 +188,75 @@
     details { margin-top: 16px; }
     summary { cursor: pointer; font-weight: 600; }
     details ul { margin: 8px 0 0; padding-left: 20px; }
+
+    /* ---------- Notes app layout ---------- */
+    .header-actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; }
+    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    input[type=text], input[type=search] {
+      width: 100%; padding: 9px 11px; font: inherit; color: inherit;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+    }
+    button.danger { color: var(--danger); border-color: var(--danger); }
+    .form-error { min-height: 1.4em; margin: 8px 0 0; color: var(--danger); font-size: .9rem; }
+
+    .app { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 16px; align-items: start; }
+    .app > .card { margin-top: 0; min-width: 0; }
+    @media (max-width: 760px) { .app { grid-template-columns: minmax(0, 1fr); } }
+
+    /* Folders and tags: a collapsible section inside the list card */
+    #pane-list #btn-new-note { margin-bottom: 10px; }
+    #nav-details { margin: 10px 0 0; }
+    #nav-details > summary { padding: 4px 2px; font-size: .85rem; color: var(--muted); }
+    #nav { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; max-height: 32vh; overflow: auto; }
+    .nav-title {
+      display: flex; justify-content: space-between; align-items: center; margin: 14px 0 4px;
+      font-size: .75rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 700;
+    }
+    .nav-title button { padding: 0 8px; font-size: 1rem; line-height: 1.4; }
+    .nav-item {
+      display: flex; justify-content: space-between; gap: 8px; width: 100%; text-align: left;
+      border: 0; background: none; padding: 5px 8px; border-radius: 6px;
+    }
+    .nav-item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nav-item .count { opacity: .7; font-size: .8rem; }
+    .nav-item[aria-current=true],
+    .nav-item[aria-current=true]:hover:not(:disabled) { background: var(--accent); color: var(--accent-text); }
+
+    /* Note list */
+    #pane-list { padding: 12px; }
+    .list-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; margin: 12px 0 6px; }
+    #list-actions { display: flex; gap: 6px; }
+    #list-actions button { padding: 2px 8px; font-size: .85rem; }
+    #note-list { list-style: none; margin: 0; padding: 0; max-height: 65vh; overflow: auto; border-top: 1px solid var(--border); }
+    .note-item {
+      display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--border);
+      border-radius: 0; background: none; padding: 8px 10px;
+    }
+    .note-item[aria-current=true] { background: var(--code-bg); box-shadow: inset 3px 0 0 var(--accent); }
+    .note-item .t, .note-item .s, .note-item .m { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .note-item .t { font-weight: 600; }
+    .note-item .s { color: var(--muted); font-size: .85rem; }
+    .note-item .m { color: var(--muted); font-size: .75rem; }
+
+    /* Note editor pane */
+    #note-title { font-size: 1.25rem; font-weight: 700; }
+    .note-meta { display: grid; grid-template-columns: minmax(140px, 220px) minmax(0, 1fr); gap: 12px; margin: 8px 0 12px; align-items: end; }
+    @media (max-width: 640px) { .note-meta { grid-template-columns: minmax(0, 1fr); } }
+    .note-meta label { margin: 0 0 4px; }
+    .tag-box { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 3px 6px; min-height: 40px;
+               border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+    .tag-box:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .tag-box input { flex: 1 1 100px; min-width: 80px; border: 0; padding: 5px 4px; background: transparent; color: inherit; font: inherit; }
+    .tag-box input:focus-visible { outline: none; }
+    .chip { display: inline-flex; align-items: center; background: var(--code-bg); border-radius: 999px; padding: 1px 2px 1px 10px; font-size: .85rem; }
+    .chip button { border: 0; background: none; padding: 0 6px; line-height: 1.4; }
+    #editor-empty { padding: 48px 8px; text-align: center; }
+
+    /* Save / import dialogs */
+    dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius);
+             padding: 20px; width: min(520px, 92vw); }
+    dialog::backdrop { background: rgba(0, 0, 0, .55); }
+    dialog h2 { margin: 0 0 8px; font-size: 1.15rem; }
   </style>
 </head>
 
@@ -189,7 +267,11 @@
     <h1><img alt="CRYPText" src="data:image/png;base64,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"></h1>
     <p>Encrypted rich-text notes in a single file</p>
     <!-- Cycles Auto -> Light -> Dark (see section 11, THEME) -->
-    <button type="button" id="btn-theme" title="Switch colour theme"></button>
+    <div class="header-actions">
+      <button type="button" id="btn-import" title="Import notes from another CRYPText file" hidden>⤓ Import</button>
+      <button type="button" class="primary" id="btn-save" title="Save (Ctrl+S)" hidden>💾 Save…</button>
+      <button type="button" id="btn-theme" title="Switch colour theme"></button>
+    </div>
   </header>
 
   <!-- Screen-reader friendly status line (errors and confirmations) -->
@@ -204,107 +286,168 @@
       <input id="unlock-password" type="password" autocomplete="current-password" required>
       <div class="actions">
         <button class="primary" type="submit">Unlock</button>
-        <button class="link" type="button" id="btn-start-new">Start a new document instead</button>
+        <button class="link" type="button" id="btn-start-new">Start a new notebook instead</button>
       </div>
     </form>
   </section>
 
-  <!-- ===================== VIEW 2: EDITOR ===================== -->
+  <!-- ===================== VIEW 2: NOTES (list with folders & tags | editor) ===================== -->
   <section id="view-editor" hidden>
-    <div class="card">
-      <!-- Formatting toolbar. data-cmd maps to document.execCommand; data-arg is its argument. -->
-      <div class="toolbar" id="toolbar" role="toolbar" aria-label="Formatting">
-        <select id="block-format" aria-label="Paragraph style">
-          <option value="p">Paragraph</option>
-          <option value="h1">Heading 1</option>
-          <option value="h2">Heading 2</option>
-          <option value="h3">Heading 3</option>
-          <option value="blockquote">Quote</option>
-          <option value="pre">Code block</option>
-        </select>
-        <span class="sep"></span>
-        <button type="button" data-cmd="bold"          title="Bold (Ctrl+B)"      aria-label="Bold"><b>B</b></button>
-        <button type="button" data-cmd="italic"        title="Italic (Ctrl+I)"    aria-label="Italic"><i>I</i></button>
-        <button type="button" data-cmd="underline"     title="Underline (Ctrl+U)" aria-label="Underline"><u>U</u></button>
-        <button type="button" data-cmd="strikeThrough" title="Strikethrough"      aria-label="Strikethrough"><s>S</s></button>
-        <span class="sep"></span>
-        <button type="button" data-cmd="insertUnorderedList" title="Bulleted list" aria-label="Bulleted list"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="currentColor"><circle cx="4" cy="6" r="1.8"/><circle cx="4" cy="12" r="1.8"/><circle cx="4" cy="18" r="1.8"/><rect x="9" y="5" width="13" height="2" rx="1"/><rect x="9" y="11" width="13" height="2" rx="1"/><rect x="9" y="17" width="13" height="2" rx="1"/></svg></button>
-        <button type="button" data-cmd="insertOrderedList"   title="Numbered list" aria-label="Numbered list"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="currentColor"><text x="1" y="8" font-size="7" font-weight="700" font-family="Arial, sans-serif">1</text><text x="1" y="14" font-size="7" font-weight="700" font-family="Arial, sans-serif">2</text><text x="1" y="20" font-size="7" font-weight="700" font-family="Arial, sans-serif">3</text><rect x="9" y="5" width="13" height="2" rx="1"/><rect x="9" y="11" width="13" height="2" rx="1"/><rect x="9" y="17" width="13" height="2" rx="1"/></svg></button>
-        <button type="button" data-cmd="outdent" title="Decrease indent" aria-label="Decrease indent">⇤</button>
-        <button type="button" data-cmd="indent"  title="Increase indent" aria-label="Increase indent">⇥</button>
-        <span class="sep"></span>
-        <button type="button" id="btn-table" title="Insert table" aria-label="Insert table">▦ Table</button>
-        <button type="button" id="btn-link"  title="Insert link"  aria-label="Insert link">🔗 Link</button>
-        <button type="button" data-cmd="insertHorizontalRule" title="Horizontal rule" aria-label="Horizontal rule">―</button>
-        <button type="button" data-cmd="removeFormat" title="Clear formatting" aria-label="Clear formatting">Tx</button>
-        <span class="sep"></span>
-        <button type="button" data-cmd="undo" title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
-        <button type="button" data-cmd="redo" title="Redo (Ctrl+Y)" aria-label="Redo">↷</button>
-      </div>
+    <div class="app">
+      <section class="card" id="pane-list" aria-label="Notes">
+        <button type="button" class="primary" id="btn-new-note" style="width:100%">＋ New note</button>
+        <label class="sr" for="search">Search notes</label>
+        <input type="search" id="search" placeholder="Search notes… (#tag to filter by tag)" autocomplete="off">
+        <!-- Folders and tags: collapsible so the note list and editor get the room -->
+        <details id="nav-details" open>
+          <summary>Folders &amp; tags</summary>
+          <nav id="nav" aria-label="Folders and tags"></nav>
+        </details>
+        <div class="list-head"><strong id="list-title"></strong><span id="list-actions"></span></div>
+        <ul id="note-list"></ul>
+        <p class="muted" id="list-empty" hidden>No notes here.</p>
+      </section>
 
-      <!-- "Insert table" mini-form (shown on demand) -->
-      <form id="table-form" hidden>
-        <label>Rows <input id="table-rows" type="number" min="1" max="50" value="3"></label>
-        <label>Columns <input id="table-cols" type="number" min="1" max="12" value="3"></label>
-        <label><input id="table-header" type="checkbox" checked> Header row</label>
-        <button class="primary" type="submit">Insert</button>
-        <button type="button" id="table-cancel">Cancel</button>
-      </form>
+      <section class="card" id="pane-editor" aria-label="Note">
+        <div id="editor-empty" class="muted" hidden>Select a note, or create a new one.</div>
+        <div id="note-form" hidden>
+          <label class="sr" for="note-title">Title</label>
+          <input type="text" id="note-title" maxlength="200" placeholder="Title" autocomplete="off">
+          <div class="note-meta">
+            <div>
+              <label for="note-folder">Folder</label>
+              <input type="text" id="note-folder" list="folder-options" maxlength="60" placeholder="No folder" autocomplete="off">
+              <datalist id="folder-options"></datalist>
+            </div>
+            <div>
+              <label for="tag-input">Tags</label>
+              <div class="tag-box">
+                <span id="tag-chips"></span>
+                <input type="text" id="tag-input" list="tag-options" maxlength="40" placeholder="Add a tag, press Enter" autocomplete="off">
+                <datalist id="tag-options"></datalist>
+              </div>
+            </div>
+          </div>
+              <!-- Formatting toolbar. data-cmd maps to document.execCommand; data-arg is its argument. -->
+              <div class="toolbar" id="toolbar" role="toolbar" aria-label="Formatting">
+                <select id="block-format" aria-label="Paragraph style">
+                  <option value="p">Paragraph</option>
+                  <option value="h1">Heading 1</option>
+                  <option value="h2">Heading 2</option>
+                  <option value="h3">Heading 3</option>
+                  <option value="blockquote">Quote</option>
+                  <option value="pre">Code block</option>
+                </select>
+                <span class="sep"></span>
+                <button type="button" data-cmd="bold"          title="Bold (Ctrl+B)"      aria-label="Bold"><b>B</b></button>
+                <button type="button" data-cmd="italic"        title="Italic (Ctrl+I)"    aria-label="Italic"><i>I</i></button>
+                <button type="button" data-cmd="underline"     title="Underline (Ctrl+U)" aria-label="Underline"><u>U</u></button>
+                <button type="button" data-cmd="strikeThrough" title="Strikethrough"      aria-label="Strikethrough"><s>S</s></button>
+                <span class="sep"></span>
+                <button type="button" data-cmd="insertUnorderedList" title="Bulleted list" aria-label="Bulleted list"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="currentColor"><circle cx="4" cy="6" r="1.8"/><circle cx="4" cy="12" r="1.8"/><circle cx="4" cy="18" r="1.8"/><rect x="9" y="5" width="13" height="2" rx="1"/><rect x="9" y="11" width="13" height="2" rx="1"/><rect x="9" y="17" width="13" height="2" rx="1"/></svg></button>
+                <button type="button" data-cmd="insertOrderedList"   title="Numbered list" aria-label="Numbered list"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="currentColor"><text x="1" y="8" font-size="7" font-weight="700" font-family="Arial, sans-serif">1</text><text x="1" y="14" font-size="7" font-weight="700" font-family="Arial, sans-serif">2</text><text x="1" y="20" font-size="7" font-weight="700" font-family="Arial, sans-serif">3</text><rect x="9" y="5" width="13" height="2" rx="1"/><rect x="9" y="11" width="13" height="2" rx="1"/><rect x="9" y="17" width="13" height="2" rx="1"/></svg></button>
+                <button type="button" data-cmd="outdent" title="Decrease indent" aria-label="Decrease indent">⇤</button>
+                <button type="button" data-cmd="indent"  title="Increase indent" aria-label="Increase indent">⇥</button>
+                <span class="sep"></span>
+                <button type="button" id="btn-table" title="Insert table" aria-label="Insert table">▦ Table</button>
+                <button type="button" id="btn-link"  title="Insert link"  aria-label="Insert link">🔗 Link</button>
+                <button type="button" data-cmd="insertHorizontalRule" title="Horizontal rule" aria-label="Horizontal rule">―</button>
+                <button type="button" data-cmd="removeFormat" title="Clear formatting" aria-label="Clear formatting">Tx</button>
+                <span class="sep"></span>
+                <button type="button" data-cmd="undo" title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
+                <button type="button" data-cmd="redo" title="Redo (Ctrl+Y)" aria-label="Redo">↷</button>
+              </div>
 
-      <!-- Contextual table tools (shown while the caret is inside a table cell) -->
-      <div id="table-tools" role="toolbar" aria-label="Table tools" hidden>
-        <strong>Table:</strong>
-        <button type="button" data-table-op="row-above">+ Row above</button>
-        <button type="button" data-table-op="row-below">+ Row below</button>
-        <button type="button" data-table-op="col-left">+ Col left</button>
-        <button type="button" data-table-op="col-right">+ Col right</button>
-        <button type="button" data-table-op="del-row">− Row</button>
-        <button type="button" data-table-op="del-col">− Col</button>
-        <button type="button" data-table-op="del-table">Delete table</button>
-      </div>
+              <!-- "Insert table" mini-form (shown on demand) -->
+              <form id="table-form" hidden>
+                <label>Rows <input id="table-rows" type="number" min="1" max="50" value="3"></label>
+                <label>Columns <input id="table-cols" type="number" min="1" max="12" value="3"></label>
+                <label><input id="table-header" type="checkbox" checked> Header row</label>
+                <button class="primary" type="submit">Insert</button>
+                <button type="button" id="table-cancel">Cancel</button>
+              </form>
 
-      <!-- The rich text surface. Content is sanitised before it is saved or loaded. -->
-      <div id="editor" contenteditable="true" role="textbox" aria-multiline="true"
-           aria-label="Document content" spellcheck="true"
-           data-placeholder="Start typing… use the toolbar for lists, tables, headings and more."></div>
+              <!-- Contextual table tools (shown while the caret is inside a table cell) -->
+              <div id="table-tools" role="toolbar" aria-label="Table tools" hidden>
+                <strong>Table:</strong>
+                <button type="button" data-table-op="row-above">+ Row above</button>
+                <button type="button" data-table-op="row-below">+ Row below</button>
+                <button type="button" data-table-op="col-left">+ Col left</button>
+                <button type="button" data-table-op="col-right">+ Col right</button>
+                <button type="button" data-table-op="del-row">− Row</button>
+                <button type="button" data-table-op="del-col">− Col</button>
+                <button type="button" data-table-op="del-table">Delete table</button>
+              </div>
+
+              <!-- The rich text surface. Content is sanitised before it is saved or loaded. -->
+              <div id="editor" contenteditable="true" role="textbox" aria-multiline="true"
+                   aria-label="Note content" spellcheck="true"
+                   data-placeholder="Start typing… use the toolbar for lists, tables, headings and more."></div>
+          <div class="actions">
+            <span class="muted" id="note-info"></span>
+            <button type="button" class="danger" id="btn-delete-note" style="margin-left:auto">Delete note</button>
+          </div>
+        </div>
+      </section>
     </div>
-
-    <!-- Save panel: choose a password and download the encrypted copy -->
-    <form id="save-form" class="card" autocomplete="off">
-      <h2>Save changes</h2>
-      <p class="muted">Saves this document as a new encrypted <code>.html</code> file, protected with the password below. The file you opened is not modified.
-        Tip: a passphrase of 4+ random words is far stronger than a short complex password.</p>
-      <div class="row">
-        <div>
-          <label for="save-password">New password</label>
-          <input id="save-password" type="password" autocomplete="new-password" minlength="8" required>
-          <div class="strength" id="strength" data-level="0"><span></span></div>
-          <div class="muted" id="strength-label">Minimum 8 characters</div>
-        </div>
-        <div>
-          <label for="save-password2">Confirm password</label>
-          <input id="save-password2" type="password" autocomplete="new-password" required>
-        </div>
-      </div>
-      <div class="actions">
-        <button class="primary" type="submit">💾 Save changes</button>
-        <button type="button" id="btn-new">New document</button>
-      </div>
-    </form>
   </section>
 
   <details class="card">
     <summary>How is my data protected?</summary>
     <ul>
-      <li>Your content is protected with strong, modern encryption, and any tampering or wrong password is detected.</li>
+      <li>All your notes, titles, folders and tags are encrypted together with <strong>AES-256-GCM</strong> (a 256-bit key, authenticated encryption via the browser's WebCrypto), using a fresh random salt and 96-bit IV on every save. Any tampering or wrong password is detected.</li>
+      <li>Search, folders and tags run on your device after unlocking; nothing about your notes is stored unencrypted in the file.</li>
       <li>Your password is stretched with a deliberately slow, memory-hungry process to make guessing it impractical.</li>
       <li>Built on quantum-resistant encryption: it relies on symmetric cryptography, which is considered safe against quantum computers.</li>
       <li>Everything happens on your device. Nothing is uploaded, and the page is blocked from using the network.</li>
       <li>Your password is the weakest link, so choose a long one. It cannot be recovered if lost.</li>
-      <li>Not hidden: that this is a CRYPText file and roughly how large the content is.</li>
+      <li>Not hidden: that this is a CRYPText file and roughly how large the notebook is.</li>
     </ul>
   </details>
 </main>
+
+<!-- Save dialog: pick a password; the whole notebook is re-encrypted with it -->
+<dialog id="save-dialog" aria-labelledby="save-title">
+  <form id="save-form" autocomplete="off">
+    <h2 id="save-title">Save notes</h2>
+    <p class="muted">Re-encrypts <strong>all</strong> notes with the password below. In Chrome / Edge you pick the file to overwrite (choose the one you opened to update it);
+      in other browsers a new file is downloaded. If you forget the password, the notes cannot be recovered.</p>
+    <p class="muted">Tip: a passphrase of 4+ random words is far stronger than a short complex password.</p>
+    <div class="row">
+      <div>
+        <label for="save-password">Password</label>
+        <input id="save-password" type="password" autocomplete="new-password" minlength="8" required>
+        <div class="strength" id="strength" data-level="0"><span></span></div>
+        <div class="muted" id="strength-label">Minimum 8 characters</div>
+      </div>
+      <div>
+        <label for="save-password2">Confirm password</label>
+        <input id="save-password2" type="password" autocomplete="new-password" required>
+      </div>
+    </div>
+    <p class="form-error" id="save-error" role="alert"></p>
+    <div class="actions">
+      <button class="primary" type="submit">💾 Save</button>
+      <button type="button" id="save-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Import dialog: bring notes in from another CRYPText file (v3 notebook or a v2 single document) -->
+<dialog id="import-dialog" aria-labelledby="import-title">
+  <form id="import-form" autocomplete="off">
+    <h2 id="import-title">Import notes</h2>
+    <p class="muted">File: <strong id="import-file"></strong></p>
+    <label for="import-password">Password of that file</label>
+    <input id="import-password" type="password" autocomplete="off" required>
+    <p class="form-error" id="import-error" role="alert"></p>
+    <div class="actions">
+      <button class="primary" type="submit">Import</button>
+      <button type="button" id="import-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+<input type="file" id="import-input" accept=".html,text/html" hidden>
 
 <!-- Overlay shown while scrypt runs (takes a second or two on purpose) -->
 <div id="busy" role="alertdialog" aria-modal="true" aria-label="Working" hidden>
@@ -343,7 +486,8 @@ const TEMPLATE_HTML = (() => {
  * 1. CONFIGURATION
  * ===================================================================== */
 
-const FORMAT_VERSION = 1;
+const FORMAT_VERSION = 2;                   // version written by this app
+const SUPPORTED_VERSIONS = [1, 2];          // 1 = single HTML document (CRYPText v2), 2 = notes vault
 const CIPHER_NAME = 'AES-256-GCM';
 const KDF_NAME = 'scrypt';
 const KDF_DEFAULTS = { N: 1 << 17, r: 8, p: 1 };   // ~128 MiB of memory
@@ -530,7 +674,7 @@ async function deriveAesKey(password, salt, { N, r, p }, onProgress) {
 function validatePayload(h) {
   const isPow2 = (n) => Number.isInteger(n) && n > 0 && (n & (n - 1)) === 0;
   const ok = h && typeof h === 'object'
-    && h.v === FORMAT_VERSION && h.alg === CIPHER_NAME && h.kdf === KDF_NAME
+    && SUPPORTED_VERSIONS.includes(h.v) && h.alg === CIPHER_NAME && h.kdf === KDF_NAME
     && isPow2(h.N) && h.N >= KDF_LIMITS.minN && h.N <= KDF_LIMITS.maxN
     && Number.isInteger(h.r) && h.r >= 1 && h.r <= KDF_LIMITS.maxR
     && Number.isInteger(h.p) && h.p >= 1 && h.p <= KDF_LIMITS.maxP
@@ -647,7 +791,7 @@ const $ = (id) => document.getElementById(id);
 const editor = $('editor');
 const statusLine = $('status');
 
-let isDirty = false;                       // unsaved edits exist
+let isDirty = false;                       // unsaved changes exist
 let storedPayload = null;                  // payload embedded in this file (if any)
 
 function setStatus(message, kind = '') {
@@ -658,31 +802,29 @@ function setStatus(message, kind = '') {
 function showView(name) {                  // 'unlock' | 'editor'
   $('view-unlock').hidden = name !== 'unlock';
   $('view-editor').hidden = name !== 'editor';
-  (name === 'unlock' ? $('unlock-password') : editor).focus();
+  $('btn-save').hidden = $('btn-import').hidden = name !== 'editor';
+  if (name === 'unlock') $('unlock-password').focus();
 }
 
-/** Run a slow task behind the progress overlay; surfaces errors in the status line. */
+/** Run a slow task behind the progress overlay; surfaces errors in the status line. Resolves to true on success. */
 async function runBusy(message, task) {
   $('busy-text').textContent = message;
   $('busy-progress').value = 0;
   $('busy').hidden = false;
   try {
     await task((fraction) => { $('busy-progress').value = Math.round(fraction * 100); });
+    return true;
   } catch (err) {
     const known = err instanceof VaultError;
     if (!known) console.error(err);
     setStatus(known ? err.message : `Unexpected error: ${err.message}`, 'error');
+    return false;
   } finally {
     $('busy').hidden = true;
   }
 }
 
 function markDirty() { isDirty = true; }
-
-/** Document has nothing worth saving (no text, tables or rules). */
-function isEditorEmpty() {
-  return editor.textContent.trim() === '' && !editor.querySelector('table, hr');
-}
 
 /* =====================================================================
  * 7. RICH TEXT EDITOR (toolbar, selection handling, paste)
@@ -707,7 +849,7 @@ function restoreSelection() {
 function exec(command, arg) {
   editor.focus();
   document.execCommand(command, false, arg);
-  markDirty();
+  editorChanged();
   refreshToolbarState();
 }
 
@@ -740,7 +882,7 @@ function refreshToolbarState() {
 }
 
 document.addEventListener('selectionchange', refreshToolbarState);
-editor.addEventListener('input', markDirty);
+editor.addEventListener('input', editorChanged);
 
 /** Paste: keep structure (lists, tables, bold…) but sanitise; fall back to plain text. */
 editor.addEventListener('paste', (e) => {
@@ -748,7 +890,7 @@ editor.addEventListener('paste', (e) => {
   const html = e.clipboardData.getData('text/html');
   if (html) document.execCommand('insertHTML', false, sanitizeHtml(html));
   else document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
-  markDirty();
+  editorChanged();
 });
 
 // Dropping a file onto the page would navigate away and lose the document: block it everywhere.
@@ -853,7 +995,7 @@ function insertTable(table) {
   editor.focus();
   placeCaretIn(table.querySelector('th, td'));
   table.scrollIntoView({ block: 'nearest' });
-  markDirty();
+  editorChanged();
   refreshToolbarState();
 }
 
@@ -940,7 +1082,7 @@ $('table-tools').addEventListener('click', (e) => {
   const row = cell.parentElement;
   const target = TABLE_OPS[button.dataset.tableOp](cell, row, row.closest('table'));
   if (target) placeCaretIn(target);
-  markDirty();
+  editorChanged();
   refreshTableTools();
 });
 
@@ -958,7 +1100,7 @@ editor.addEventListener('keydown', (e) => {
     const row = table.insertRow(-1);
     fillRow(row, cell.parentElement);
     next = row.cells[0];
-    markDirty();
+    editorChanged();
   }
   if (next) placeCaretIn(next);
 });
@@ -985,7 +1127,457 @@ $('save-password').addEventListener('input', (e) => {
 });
 
 /* =====================================================================
- * 10. MAIN FLOWS: unlock, save (generate new file), new document
+ * 10. NOTES: model, validation, search, folders and tags
+ *     The vault only ever exists in memory (plaintext) or as one encrypted payload.
+ *     Titles, folders and tags are untrusted strings once loaded from a file:
+ *     they are length-limited here and only ever rendered with textContent.
+ * ===================================================================== */
+
+const LIMITS = { title: 200, folder: 60, tag: 40, tagsPerNote: 30 };
+const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+
+const vault = { notes: [], folders: [] };   // folders: explicitly created ones (folders used by notes are derived)
+let currentId = null;                       // note shown in the editor pane
+let filter = { type: 'all', value: '' };    // type: 'all' | 'unfiled' | 'folder' | 'tag'
+let query = '';
+const textCache = new WeakMap();            // note -> plain text for searching (never persisted)
+
+const randomId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+function cleanFolder(value) { return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, LIMITS.folder); }
+function cleanTag(value) {
+  return String(value ?? '').trim().replace(/^#+/, '').replace(/[\s,]+/g, '-').toLowerCase()
+    .replace(/^-+|-+$/g, '').slice(0, LIMITS.tag);
+}
+function cleanTags(list) {
+  return [...new Set((Array.isArray(list) ? list : []).map(cleanTag).filter(Boolean))].slice(0, LIMITS.tagsPerNote);
+}
+
+function createNote(fields = {}) {
+  const now = Date.now();
+  return { id: randomId(), title: '', html: '', folder: '', tags: [], created: now, updated: now, ...fields };
+}
+
+const currentNote = () => vault.notes.find((n) => n.id === currentId) || null;
+
+/** Plain, space-separated text of a note's HTML (cached). DOMParser keeps it inert. */
+function plainText(note) {
+  let text = textCache.get(note);
+  if (text === undefined) {
+    const spaced = note.html.replace(/<\/(p|div|li|tr|td|th|h[1-6]|blockquote|pre)>|<br\s*\/?>/gi, ' $&');
+    text = (new DOMParser().parseFromString(spaced, 'text/html').body.textContent || '').replace(/\s+/g, ' ').trim();
+    textCache.set(note, text);
+  }
+  return text;
+}
+
+/** Nothing worth saving: no title, text, table or rule (tags alone don't count, e.g. a new note made inside a tag view). */
+function isNoteBlank(note) {
+  return !note.title.trim() && plainText(note) === '' && !/<(table|hr)\b/i.test(note.html);
+}
+
+const hasContent = () => vault.notes.some((n) => !isNoteBlank(n));
+
+const allFolders = () =>
+  [...new Set([...vault.folders, ...vault.notes.map((n) => n.folder).filter(Boolean)])].sort(collator.compare);
+
+function tagCounts() {
+  const counts = new Map();
+  for (const note of vault.notes) for (const tag of note.tags) counts.set(tag, (counts.get(tag) || 0) + 1);
+  return counts;
+}
+
+/* ---- Vault <-> plaintext ---- */
+
+/** Validate and normalise decrypted vault JSON (it is untrusted until proven otherwise). */
+function parseVault(json) {
+  let data;
+  try { data = JSON.parse(json); } catch { throw new VaultError('The decrypted data is corrupted.'); }
+  if (!data || !Array.isArray(data.notes)) throw new VaultError('This file does not contain a valid notes collection.');
+
+  const seen = new Set();
+  const finiteOr = (value, fallback) => (Number.isFinite(value) ? value : fallback);
+  const notes = data.notes.filter((n) => n && typeof n === 'object').map((n) => {
+    const id = typeof n.id === 'string' && /^[a-z0-9]{1,32}$/i.test(n.id) && !seen.has(n.id) ? n.id : randomId();
+    seen.add(id);
+    const now = Date.now();
+    return {
+      id,
+      title: String(n.title ?? '').slice(0, LIMITS.title),
+      html: sanitizeHtml(n.html ?? ''),
+      folder: cleanFolder(n.folder),
+      tags: cleanTags(n.tags),
+      created: finiteOr(n.created, now),
+      updated: finiteOr(n.updated, now),
+    };
+  });
+  const folders = [...new Set((Array.isArray(data.folders) ? data.folders : []).map(cleanFolder).filter(Boolean))];
+  return { notes, folders };
+}
+
+function serializeVault() {
+  const notes = vault.notes.filter((n) => !isNoteBlank(n)).map((n) => ({
+    id: n.id, title: n.title, html: sanitizeHtml(n.html), folder: n.folder, tags: n.tags, created: n.created, updated: n.updated,
+  }));
+  return JSON.stringify({ app: 'CRYPText', version: 2, notes, folders: allFolders() });
+}
+
+/** Decrypted text -> vault data. A v1 payload is one HTML document and becomes a single note. */
+function vaultFromPlaintext(payloadVersion, plaintext, fallbackTitle) {
+  if (payloadVersion === 1) {
+    return { notes: [createNote({ title: fallbackTitle.slice(0, LIMITS.title), html: sanitizeHtml(plaintext) })], folders: [] };
+  }
+  return parseVault(plaintext);
+}
+
+function loadVault(data) {
+  vault.notes = data.notes;
+  vault.folders = data.folders;
+  filter = { type: 'all', value: '' };
+  query = '';
+  $('search').value = '';
+  isDirty = false;
+  const first = visibleNotes()[0];
+  openNote(first ? first.id : null);
+  renderNav();
+}
+
+function mergeVault(incoming) {
+  const ids = new Set(vault.notes.map((n) => n.id));
+  for (const note of incoming.notes) {
+    if (ids.has(note.id)) note.id = randomId();
+    ids.add(note.id);
+    vault.notes.push(note);
+  }
+  for (const folder of incoming.folders) if (!vault.folders.includes(folder)) vault.folders.push(folder);
+}
+
+/* ---- Search & filters ---- */
+
+/** "budget #work q3" -> { words: ['budget','q3'], tags: ['work'] } */
+function parseQuery(text) {
+  const parts = text.toLowerCase().split(/\s+/).filter(Boolean);
+  return {
+    words: parts.filter((p) => !p.startsWith('#')),
+    tags: parts.filter((p) => p.startsWith('#') && p.length > 1).map(cleanTag).filter(Boolean),
+  };
+}
+
+function isSearching() { const q = parseQuery(query); return q.words.length > 0 || q.tags.length > 0; }
+
+/** Every word must appear in title, folder, tags or body; every #tag must prefix-match one of the note's tags. */
+function matchesQuery(note, q) {
+  if (!q.tags.every((t) => note.tags.some((tag) => tag.startsWith(t)))) return false;
+  if (!q.words.length) return true;
+  const haystack = `${note.title} ${note.folder} ${note.tags.join(' ')} ${plainText(note)}`.toLowerCase();
+  return q.words.every((w) => haystack.includes(w));
+}
+
+/** Notes for the list: a search looks through ALL notes; otherwise the selected folder/tag applies. */
+function visibleNotes() {
+  const q = parseQuery(query);
+  const searching = q.words.length > 0 || q.tags.length > 0;
+  return vault.notes.filter((n) => {
+    if (searching) return matchesQuery(n, q);
+    switch (filter.type) {
+      case 'unfiled': return !n.folder;
+      case 'folder': return n.folder === filter.value;
+      case 'tag': return n.tags.includes(filter.value);
+      default: return true;
+    }
+  }).sort((a, b) => b.updated - a.updated);
+}
+
+function setFilter(type, value = '') {
+  filter = { type, value };
+  query = '';
+  $('search').value = '';
+  renderNav();
+  renderList();
+}
+
+/** Drop a folder/tag filter whose folder/tag no longer exists. */
+function normalizeFilter() {
+  if (filter.type === 'folder' && !allFolders().includes(filter.value)) filter = { type: 'all', value: '' };
+  if (filter.type === 'tag' && !tagCounts().has(filter.value)) filter = { type: 'all', value: '' };
+}
+
+/* ---- Rendering (always textContent, never innerHTML) ---- */
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function navButton(label, count, active, onClick) {
+  const button = el('button', 'nav-item');
+  button.type = 'button';
+  if (active) button.setAttribute('aria-current', 'true');
+  button.append(el('span', 'name', label), el('span', 'count', String(count)));
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+function navHeading(text, action) {
+  const heading = el('div', 'nav-title');
+  heading.append(el('span', '', text));
+  if (action) {
+    const button = el('button', '', action.label);
+    button.type = 'button';
+    button.title = action.title;
+    button.setAttribute('aria-label', action.title);
+    button.addEventListener('click', action.run);
+    heading.append(button);
+  }
+  return heading;
+}
+
+function fillDatalist(id, values) {
+  $(id).replaceChildren(...values.map((value) => { const option = el('option'); option.value = value; return option; }));
+}
+
+function renderNav() {
+  normalizeFilter();
+  const nav = $('nav');
+  const active = (type, value = '') => !isSearching() && filter.type === type && filter.value === value;
+  const folders = allFolders();
+  const tags = [...tagCounts()].sort((a, b) => b[1] - a[1] || collator.compare(a[0], b[0]));
+
+  nav.replaceChildren(
+    navButton('All notes', vault.notes.length, active('all'), () => setFilter('all')),
+    navButton('Unfiled', vault.notes.filter((n) => !n.folder).length, active('unfiled'), () => setFilter('unfiled')),
+    navHeading('Folders', { label: '＋', title: 'New folder', run: newFolder }),
+    ...folders.map((f) => navButton(`📁 ${f}`, vault.notes.filter((n) => n.folder === f).length, active('folder', f), () => setFilter('folder', f))),
+    navHeading('Tags'),
+    ...tags.map(([tag, count]) => navButton(`#${tag}`, count, active('tag', tag), () => setFilter('tag', tag))),
+  );
+  if (!tags.length) nav.append(el('p', 'muted', 'No tags yet.'));
+  fillDatalist('folder-options', folders);
+  fillDatalist('tag-options', tags.map(([tag]) => tag));
+}
+
+function listTitle(count) {
+  if (isSearching()) return `Search results (${count})`;
+  return { all: 'All notes', unfiled: 'Unfiled', folder: `📁 ${filter.value}`, tag: `#${filter.value}` }[filter.type];
+}
+
+function renderListActions() {
+  const box = $('list-actions');
+  box.replaceChildren();
+  if (isSearching() || (filter.type !== 'folder' && filter.type !== 'tag')) return;
+  const isFolder = filter.type === 'folder';
+  const add = (label, run) => { const b = el('button', '', label); b.type = 'button'; b.addEventListener('click', run); box.append(b); };
+  add('Rename', () => (isFolder ? renameFolder : renameTag)(filter.value));
+  add(isFolder ? 'Delete folder' : 'Delete tag', () => (isFolder ? deleteFolder : deleteTag)(filter.value));
+}
+
+function renderList() {
+  const notes = visibleNotes();
+  $('list-title').textContent = listTitle(notes.length);
+  $('list-empty').hidden = notes.length > 0;
+  renderListActions();
+  $('note-list').replaceChildren(...notes.map((note) => {
+    const button = el('button', 'note-item');
+    button.type = 'button';
+    if (note.id === currentId) button.setAttribute('aria-current', 'true');
+    const meta = [note.folder && `📁 ${note.folder}`, ...note.tags.map((t) => `#${t}`)].filter(Boolean).join('  ');
+    button.append(
+      el('span', 't', note.title.trim() || 'Untitled note'),
+      el('span', 's', plainText(note).slice(0, 120) || 'No content'),
+      el('span', 'm', `${new Date(note.updated).toLocaleDateString()}${meta ? '  ·  ' + meta : ''}`),
+    );
+    button.addEventListener('click', () => openNote(note.id));
+    const item = el('li');
+    item.append(button);
+    return item;
+  }));
+}
+
+function renderTags() {
+  const note = currentNote();
+  $('tag-chips').replaceChildren(...(note ? note.tags : []).map((tag) => {
+    const chip = el('span', 'chip', `#${tag}`);
+    const remove = el('button', '', '✕');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Remove tag ${tag}`);
+    remove.addEventListener('click', () => { note.tags = note.tags.filter((t) => t !== tag); touch(note); renderTags(); refreshLists(); });
+    chip.append(remove);
+    return chip;
+  }));
+}
+
+function renderInfo() {
+  const note = currentNote();
+  const fmt = (t) => new Date(t).toLocaleString();
+  $('note-info').textContent = note ? `Created ${fmt(note.created)} · Edited ${fmt(note.updated)}` : '';
+}
+
+/** Re-render sidebar and list now (after structural changes). */
+function refreshLists() { clearTimeout(refreshTimer); renderNav(); renderList(); }
+
+let refreshTimer = null;
+/** Debounced version, used while typing. */
+function scheduleRefresh() { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshLists, 200); }
+
+/* ---- Editing the current note ---- */
+
+function touch(note) { note.updated = Date.now(); textCache.delete(note); markDirty(); renderInfo(); }
+
+/** Called whenever the rich-text editor content changes. */
+function editorChanged() {
+  markDirty();
+  const note = currentNote();
+  if (!note) return;
+  note.html = editor.innerHTML;
+  touch(note);
+  scheduleRefresh();
+}
+
+function openNote(id) {
+  const previous = currentNote();
+  if (previous && previous.id !== id && isNoteBlank(previous)) vault.notes = vault.notes.filter((n) => n !== previous);
+  const note = vault.notes.find((n) => n.id === id) || null;
+  currentId = note ? note.id : null;
+
+  $('editor-empty').hidden = !!note;
+  $('note-form').hidden = !note;
+  if (note) {
+    $('note-title').value = note.title;
+    $('note-folder').value = note.folder;
+    editor.innerHTML = sanitizeHtml(note.html);
+    $('table-form').hidden = true;
+    renderTags();
+    renderInfo();
+    refreshTableTools();
+  }
+  refreshLists();
+}
+
+function newNote() {
+  query = '';
+  $('search').value = '';
+  const note = createNote({
+    folder: filter.type === 'folder' ? filter.value : '',
+    tags: filter.type === 'tag' ? [filter.value] : [],
+  });
+  vault.notes.push(note);                    // not "dirty" until the user actually writes something
+  openNote(note.id);
+  $('note-title').focus();
+}
+
+function deleteCurrentNote() {
+  const note = currentNote();
+  if (!note) return;
+  if (!isNoteBlank(note) && !confirm(`Delete "${note.title.trim() || 'Untitled note'}"?\n\nThis cannot be undone once you save.`)) return;
+  vault.notes = vault.notes.filter((n) => n !== note);
+  markDirty();
+  const next = visibleNotes()[0];
+  openNote(next ? next.id : null);
+}
+
+function addTags(raw) {
+  const note = currentNote();
+  if (!note) return;
+  const tags = cleanTags([...note.tags, ...String(raw).split(',')]);
+  if (tags.length === note.tags.length) return;
+  note.tags = tags;
+  touch(note);
+  renderTags();
+  refreshLists();
+}
+
+$('btn-new-note').addEventListener('click', newNote);
+$('btn-delete-note').addEventListener('click', deleteCurrentNote);
+
+$('note-title').addEventListener('input', (e) => {
+  const note = currentNote();
+  if (!note) return;
+  note.title = e.target.value.slice(0, LIMITS.title);
+  touch(note);
+  scheduleRefresh();
+});
+
+$('note-folder').addEventListener('change', (e) => {
+  const note = currentNote();
+  if (!note) return;
+  note.folder = cleanFolder(e.target.value);
+  e.target.value = note.folder;
+  touch(note);
+  refreshLists();
+});
+
+$('tag-input').addEventListener('keydown', (e) => {
+  const input = e.target;
+  if (e.key === 'Enter' || e.key === ',') {
+    e.preventDefault();
+    addTags(input.value);
+    input.value = '';
+  } else if (e.key === 'Backspace' && !input.value) {
+    const note = currentNote();
+    if (note && note.tags.length) { note.tags = note.tags.slice(0, -1); touch(note); renderTags(); refreshLists(); }
+  }
+});
+$('tag-input').addEventListener('blur', (e) => { addTags(e.target.value); e.target.value = ''; });
+
+$('search').addEventListener('input', (e) => { query = e.target.value; renderNav(); renderList(); });
+$('search').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { query = ''; e.target.value = ''; renderNav(); renderList(); }
+});
+
+/* ---- Folder & tag management ---- */
+
+/** Re-render everything after a folder/tag was renamed or deleted, and resync the open note's fields. */
+function refreshAfterStructureChange() {
+  markDirty();
+  const note = currentNote();
+  if (note) { $('note-folder').value = note.folder; renderTags(); }
+  refreshLists();
+}
+
+function newFolder() {
+  const name = cleanFolder(prompt('New folder name:'));
+  if (!name) return;
+  if (!allFolders().includes(name)) { vault.folders.push(name); markDirty(); }
+  setFilter('folder', name);
+}
+
+function renameFolder(oldName) {
+  const name = cleanFolder(prompt('Rename folder:', oldName));
+  if (!name || name === oldName) return;
+  for (const note of vault.notes) if (note.folder === oldName) note.folder = name;
+  vault.folders = [...new Set(vault.folders.map((f) => (f === oldName ? name : f)))];
+  filter = { type: 'folder', value: name };
+  refreshAfterStructureChange();
+}
+
+function deleteFolder(name) {
+  const count = vault.notes.filter((n) => n.folder === name).length;
+  if (!confirm(`Delete folder "${name}"?\n\nIts ${count} note(s) are kept and moved to Unfiled.`)) return;
+  for (const note of vault.notes) if (note.folder === name) note.folder = '';
+  vault.folders = vault.folders.filter((f) => f !== name);
+  filter = { type: 'all', value: '' };
+  refreshAfterStructureChange();
+}
+
+function renameTag(oldTag) {
+  const tag = cleanTag(prompt('Rename tag:', oldTag));
+  if (!tag || tag === oldTag) return;
+  for (const note of vault.notes) if (note.tags.includes(oldTag)) note.tags = cleanTags(note.tags.map((t) => (t === oldTag ? tag : t)));
+  filter = { type: 'tag', value: tag };
+  refreshAfterStructureChange();
+}
+
+function deleteTag(tag) {
+  if (!confirm(`Remove the tag "#${tag}" from all notes? The notes are kept.`)) return;
+  for (const note of vault.notes) note.tags = note.tags.filter((t) => t !== tag);
+  filter = { type: 'all', value: '' };
+  refreshAfterStructureChange();
+}
+
+/* =====================================================================
+ * 10b. MAIN FLOWS: unlock, save (re-encrypt + overwrite or download), import
  * ===================================================================== */
 
 /** Timestamped file name, e.g. cryptext-20261117-153045.html */
@@ -1019,59 +1611,169 @@ $('unlock-form').addEventListener('submit', (e) => {
   const password = $('unlock-password').value;
   setStatus('');
   runBusy('Unlocking… (deriving key)', async (progress) => {
-    const html = await decryptDocument(storedPayload, password, progress);
-    editor.innerHTML = sanitizeHtml(html);
-    isDirty = false;
+    const plaintext = await decryptDocument(storedPayload, password, progress);
+    const data = vaultFromPlaintext(storedPayload.v, plaintext, 'Imported note');
+    loadVault(data);
     $('unlock-password').value = '';
     showView('editor');
-    setStatus('Unlocked. Edit freely, then click Save changes.', 'ok');
+    setStatus(`Unlocked: ${data.notes.length} note(s).`, 'ok');
   });
 });
 
-/* ---- Save: encrypt the editor content and download a new copy of this app ---- */
-$('save-form').addEventListener('submit', (e) => {
+/* ---- Save ---- */
+let fileHandle = null;       // file we saved to earlier this session (File System Access API); later saves overwrite it
+
+function openSaveDialog() {
+  const dialog = $('save-dialog');
+  if (dialog.open) return;
+  addTags($('tag-input').value);              // commit a half-typed tag
+  $('tag-input').value = '';
+  if (!hasContent()) return setStatus('There is nothing to save yet.', 'error');
+  $('save-error').textContent = '';
+  dialog.showModal();
+  $('save-password').focus();
+}
+$('btn-save').addEventListener('click', openSaveDialog);
+$('save-cancel').addEventListener('click', () => $('save-dialog').close());
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's' && !$('view-editor').hidden) {
+    e.preventDefault();
+    openSaveDialog();
+  }
+});
+
+/**
+ * Where to write: the remembered handle, else a file the user picks (Chrome/Edge), else null (download).
+ * Must run inside the click that submitted the form: the picker needs a user gesture, and key
+ * derivation takes long enough for the gesture to expire. Throws AbortError if the user cancels.
+ */
+async function chooseSaveTarget(suggestedName) {
+  if (fileHandle) return fileHandle;
+  if (typeof window.showSaveFilePicker !== 'function') return null;
+  try {
+    return await window.showSaveFilePicker({
+      suggestedName,
+      types: [{ description: 'CRYPText notes', accept: { 'text/html': ['.html'] } }],
+    });
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw err;
+    return null;                                // blocked here (e.g. sandboxed): fall back to a download
+  }
+}
+
+/** Overwrite `handle` if possible, else download. Returns 'file' | 'download' | 'fallback' (overwrite failed). */
+async function writeNotebook(html, handle, fileName) {
+  if (handle) {
+    try {
+      const writable = await handle.createWritable();      // writes to a temp copy; committed on close()
+      await writable.write(new Blob([html], { type: 'text/html' }));
+      await writable.close();
+      fileHandle = handle;
+      return 'file';
+    } catch (err) {
+      console.error(err);
+      fileHandle = null;
+      downloadFile(html, fileName);
+      return 'fallback';
+    }
+  }
+  downloadFile(html, fileName);
+  return 'download';
+}
+
+$('save-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const password = $('save-password').value;
-  setStatus('');
+  const fail = (message) => { $('save-error').textContent = message; };
 
-  if (isEditorEmpty()) return setStatus('There is nothing to encrypt yet.', 'error');
-  if (password.length < MIN_PASSWORD_LENGTH) return setStatus(`Use at least ${MIN_PASSWORD_LENGTH} characters.`, 'error');
+  if (password.length < MIN_PASSWORD_LENGTH) return fail(`Use at least ${MIN_PASSWORD_LENGTH} characters.`);
   if (password !== $('save-password2').value) {
     $('save-password2').value = '';
-    return setStatus('Passwords do not match. Please re-enter the confirmation.', 'error');
+    return fail('Passwords do not match. Please re-enter the confirmation.');
   }
 
-  // Ask before saving: this creates a new file and the chosen password cannot be recovered.
-  if (!confirm('Save changes?\n\nThis downloads a new encrypted file using the password you entered. '
-             + 'The original file stays unchanged. If you forget the password, the content cannot be recovered.')) {
-    return setStatus('Save cancelled. Nothing was changed.');
-  }
+  const fileName = newFileName();
+  let handle;
+  try { handle = await chooseSaveTarget(fileName); }
+  catch { return fail('Save cancelled. Nothing was changed.'); }
 
+  $('save-dialog').close();
+  setStatus('');
   runBusy('Encrypting… (deriving key)', async (progress) => {
-    const content = sanitizeHtml(editor.innerHTML);
-    const payload = await encryptDocument(content, password, progress);
+    const payload = await encryptDocument(serializeVault(), password, progress);
     // Replacer function: the payload must be inserted literally ("$&" etc. have no special meaning).
     const fileHtml = TEMPLATE_HTML.replace(PAYLOAD_TOKEN, () => serializePayload(payload));
-    downloadFile(fileHtml, newFileName());
+    const how = await writeNotebook(fileHtml, handle, fileName);
 
     isDirty = false;
     $('save-password').value = '';
     $('save-password2').value = '';
     $('save-password').dispatchEvent(new Event('input'));
-    setStatus('Changes saved to a new encrypted file. Keep the password safe — it cannot be recovered.', 'ok');
+    const done = 'All notes were re-encrypted with the password you entered. Keep it safe: it cannot be recovered.';
+    setStatus({
+      file: `Saved to "${handle && handle.name}". ${done}`,
+      download: `Downloaded ${fileName}. ${done}`,
+      fallback: `Could not overwrite the file, so ${fileName} was downloaded instead. ${done}`,
+    }[how], how === 'fallback' ? '' : 'ok');
   });
 });
 
-/* ---- New / blank document ---- */
-function startNewDocument() {
-  if (isDirty && !confirm('Discard the current unsaved content?')) return;
-  editor.innerHTML = '';
-  isDirty = false;
+/* ---- Import (a v3 notebook or a v2 single-document file) ---- */
+let pendingImport = null;    // { payload, name }
+
+$('btn-import').addEventListener('click', () => $('import-input').click());
+$('import-cancel').addEventListener('click', () => { pendingImport = null; $('import-dialog').close(); });
+
+$('import-input').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    if (file.size > 256 * 1024 * 1024) throw new VaultError('That file is too large.');
+    const doc = new DOMParser().parseFromString(await file.text(), 'text/html');   // inert: nothing runs
+    const holder = doc.getElementById('cryptext-payload');
+    const payload = holder ? JSON.parse(holder.textContent) : null;
+    if (!payload) throw new VaultError('That file does not contain encrypted CRYPText data.');
+    validatePayload(payload);
+    pendingImport = { payload, name: file.name };
+    $('import-file').textContent = file.name;
+    $('import-error').textContent = '';
+    $('import-dialog').showModal();
+    $('import-password').focus();
+  } catch (err) {
+    setStatus(err instanceof VaultError ? err.message : 'Could not read that file.', 'error');
+  }
+});
+
+$('import-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!pendingImport) return;
+  const { payload, name } = pendingImport;
+  const password = $('import-password').value;
+  $('import-dialog').close();
   setStatus('');
+  const ok = await runBusy('Decrypting… (deriving key)', async (progress) => {
+    const plaintext = await decryptDocument(payload, password, progress);
+    const data = vaultFromPlaintext(payload.v, plaintext, name.replace(/\.html?$/i, ''));
+    mergeVault(data);
+    markDirty();
+    refreshLists();
+    setStatus(`Imported ${data.notes.length} note(s) from ${name}. Save to keep them.`, 'ok');
+  });
+  $('import-password').value = '';
+  if (ok) { pendingImport = null; return; }
+  $('import-error').textContent = statusLine.textContent;     // e.g. wrong password: let the user retry
+  $('import-dialog').showModal();
+  $('import-password').focus();
+});
+
+/* ---- New notebook ---- */
+function startFresh() {
+  loadVault({ notes: [], folders: [] });
   showView('editor');
+  newNote();
 }
-$('btn-new').addEventListener('click', startNewDocument);
-$('btn-start-new').addEventListener('click', startNewDocument);
+$('btn-start-new').addEventListener('click', startFresh);
 
 // Warn before closing the tab with unsaved edits.
 window.addEventListener('beforeunload', (e) => { if (isDirty) { e.preventDefault(); e.returnValue = ''; } });
@@ -1108,6 +1810,7 @@ $('btn-theme').addEventListener('click', () => {
   try { localStorage.setItem(THEME_KEY, next); } catch { /* not persisted; still applied for this session */ }
 });
 
+
 /* =====================================================================
  * 12. START-UP
  * ===================================================================== */
@@ -1125,11 +1828,11 @@ function init() {
   try {
     storedPayload = JSON.parse($('cryptext-payload').textContent);
   } catch {
-    setStatus('The embedded encrypted data is corrupted. You can still start a new document.', 'error');
+    setStatus('The embedded encrypted data is corrupted. You can still start a new notebook.', 'error');
     storedPayload = null;
-    return showView('editor');
+    return startFresh();
   }
-  showView(storedPayload ? 'unlock' : 'editor');
+  if (storedPayload) showView('unlock'); else startFresh();
 }
 
 init();

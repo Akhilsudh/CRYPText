@@ -3,14 +3,27 @@
 
 CRYPText is a tool for writing notes and saving them as a single, self-sufficient, encrypted `.html` file. Open that file later, enter the password, edit the content and save it again as a new encrypted file, or start a fresh document. Everything runs locally in the browser; nothing is uploaded.
 
-There are two versions in this repo:
+There are three versions in this repo:
 
 | File | What it is |
 |---|---|
-| **`index.html`** | Current version: rich text, authenticated encryption, hardened key derivation. |
+| **`index.html`** | Current version (v3): an encrypted notebook with many notes, folders, tags and search. |
+| `cryptext-v2.html` | Previous version (v2): a single encrypted rich-text document. Kept as a backup. |
 | `cryptext-legacy.html` | Legacy (original) version: plain text/image, CryptoJS AES. Kept for reference. |
 
-## CRYPText v2 (`index.html`)
+## CRYPText v3 (`index.html`)
+
+### What's new
+- **Many notes in one file**: the notebook grows as you add notes; everything (titles, content, folders, tags) is encrypted together as one unit.
+- **Folders and tags**: each note lives in one folder and can have any number of tags. The sidebar lists both with counts; click one to see only its notes. Folders and tags can be renamed or deleted from the list header.
+- **Search**: searches titles, content, folders and tags across all notes. Add `#tag` words to filter by tag (prefix match, e.g. `#fin`). Search runs in memory after unlocking; no index is stored in the file.
+- **Save in place or as a new file**: *Save* (Ctrl/Cmd+S) asks for a password (new or the same) and re-encrypts everything. In Chrome / Edge you pick the file to overwrite (choose the one you opened); later saves in the same session overwrite it directly. Other browsers, or a failed overwrite, download a new file instead.
+- **Import**: bring notes in from another CRYPText file, either a v3 notebook or a v2 single-document file (it becomes one note). Asks for that file's password.
+- Same encryption, rich-text editor, tables, safe paste and themes as v2 (see below).
+
+Files made by v2 open in the v2 app embedded in them, not in v3. Use *Import* in v3 to move their content over.
+
+## CRYPText v2 (`cryptext-v2.html`)
 
 ### Features
 - **Rich text editing**: headings, bold / italic / underline / strikethrough, bulleted and numbered lists (nestable), quotes, code blocks, links, horizontal rules, clear formatting, undo / redo.
@@ -24,7 +37,7 @@ There are two versions in this repo:
 
 ### How to use
 **Create an encrypted file**
-1. Open `index.html` in a browser. It opens straight into an empty editor.
+1. Open `cryptext-v2.html` in a browser. It opens straight into an empty editor.
 2. Write your content using the tool bar.
 3. Under *Save changes*, enter a password and confirm it, then click **Save changes** and confirm.
 4. A new `cryptext-<timestamp>.html` file is downloaded.
@@ -56,7 +69,7 @@ A current browser with WebCrypto: Chrome, Edge, Firefox or Safari, on desktop or
 ---
 
 ## Legacy version (`cryptext-legacy.html`)
-The first version supports plain text (and images) and uses <a href="https://en.wikipedia.org/wiki/Advanced_Encryption_Standard">AES</a> through <a href="https://code.google.com/archive/p/crypto-js/">CryptoJS</a> with a password. It has no integrity check, so a wrong password isn't always detected, and its key derivation is weak by modern standards. Use `index.html` for anything important.
+The first version supports plain text (and images) and uses <a href="https://en.wikipedia.org/wiki/Advanced_Encryption_Standard">AES</a> through <a href="https://code.google.com/archive/p/crypto-js/">CryptoJS</a> with a password. It has no integrity check, so a wrong password isn't always detected, and its key derivation is weak by modern standards. Use `index.html` (v3) for anything important.
 
 Just clone this repo and open `cryptext-legacy.html`. Select the option to encrypt text or a picture:
 ![Options](Screenshots/Options.png)
